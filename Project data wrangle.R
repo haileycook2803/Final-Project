@@ -139,6 +139,8 @@ pca_data <- flowering_climate[, c(
   "precip_seasonality"
 )]
 
+#run PCA
+
 pca <- prcomp(
   pca_data,
   center = TRUE,
@@ -147,16 +149,15 @@ pca <- prcomp(
 
 summary(pca)
 
-round(pca$rotation, 3)
+round(pca$rotation, 3) #loadings
 
-plot(
-  pca$x[,1],
-  pca$x[,2],
-  pch = 19,
-  xlab = "PC1",
-  ylab = "PC2",
-  main = "PCA of Flowering Clarkia purpurea Climate Niches"
-)
+plot(flowering_climate$annual_precip, flowering_climate$temp_seasonality)
+
+plot(pca$x[,1], pca$x[,2],
+     pch = 16,
+     col = rgb(0,0,1,0.3),
+     xlab = "PC1",
+     ylab = "PC2")
 
 flowering_climate$PC1 <- pca$x[,1]
 flowering_climate$PC2 <- pca$x[,2]
@@ -168,7 +169,13 @@ biplot(
 
 library(factoextra)
 
-fviz_pca_biplot(
+fviz_pca_var(
   pca,
+  col.var = "contrib",
+  gradient.cols = c("blue","yellow","red"),
   repel = TRUE
 )
+
+plot(pca, type = "l")
+
+plot(pca$x[,1])
