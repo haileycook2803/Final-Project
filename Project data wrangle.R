@@ -16,30 +16,77 @@ obs <- fromJSON(
 names(obs$results)
 obs$results$annotations
 
-url <- paste0(
+url_flowering <- paste0(
   "https://api.inaturalist.org/v1/observations?",
   "taxon_name=Clarkia%20purpurea&",
   "place_id=10&",
-  "controlled_attribute_id=12&",
-  "controlled_value_id=13&",
+  "term_id=12&",
+  "term_value_id=13&",
   "per_page=200"
 )
 
-flowers <- fromJSON(url)
-nrow(flowers$results)
-names(flowers$results)
-head(flowers$results$location)
+flowering <- fromJSON(url_flowering)
+
 
 library(tidyr)
 library(dplyr)
+library(purrr)
 
-flowers_df <- flowers$results %>%
-  separate(location,
-           into = c("latitude", "longitude"),
-           sep = ",",
-           convert = TRUE)
+flowering_dat <- flowering$results %>%
+  mutate(
+    species = taxon$preferred_common_name,
+    scientific_name = taxon$name
+  ) %>%
+  select(
+    id,
+    scientific_name,
+    observed_on,
+    location,
+    annotations
+  ) %>%
+  separate(
+    location,
+    into = c("latitude", "longitude"),
+    sep = ",",
+    convert = TRUE
+  ) %>%
+  unnest(annotations) %>%
+  select(
+    id,
+    scientific_name,
+    observed_on,
+    latitude,
+    longitude,
+    controlled_attribute_id,
+    controlled_value_id
+  )
 
-names(flowers_df)
+annotations <- flowering_dat %>%
+  mutate(
+    attribute_label = case_when(
+      controlled_attribute_id == 12 ~ "Plant Phenology",
+      TRUE ~ "Other"
+    ),
+    value_label = case_when(
+      controlled_value_id == 13 ~ "Flowering",
+      controlled_value_id == 14 ~ "Fruiting",
+      controlled_value_id == 15 ~ "No evidence of flowering",
+      TRUE ~ as.character(controlled_value_id)
+    )
+  )
+
+flowering_only <- annotations %>%
+  filter(controlled_value_id == 13) %>%
+  select(
+    id,
+    scientific_name,
+    observed_on,
+    latitude,
+    longitude,
+    attribute_label,
+    value_label
+  )
+
 
 
 library(terra)
@@ -53,18 +100,75 @@ wc <- worldclim_global(
 
 env <- extract(
   wc,
-  flowers_df[, c("longitude","latitude")]
+  flowering_only[, c("longitude","latitude")]
 )
 
-head(env)
-clim <- env[, c(
+climate_reduced <- env[, c(
   "wc2.1_10m_bio_1",   # Annual mean temperature
   "wc2.1_10m_bio_4",   # Temperature seasonality
   "wc2.1_10m_bio_12",  # Annual precipitation
   "wc2.1_10m_bio_15"   # Precipitation seasonality
 )]
 
-pca <- prcomp(env, scale. = TRUE)
+flowering_climate <- cbind(
+  flowering_only,
+  climate_reduced
+)
+flowering_climate <- flowering_climate %>%
+  rename(
+    annual_temp = wc2.1_10m_bio_1,
+    temp_seasonality = wc2.1_10m_bio_4,
+    annual_precip = wc2.1_10m_bio_12,
+    precip_seasonality = wc2.1_10m_bio_15
+  )
+head(flowering_climate)
+
+cor(
+  flowering_climate[, c(
+    "annual_temp",
+    "temp_seasonality",
+    "annual_precip",
+    "precip_seasonality"
+  )]
+)
+
+pca_data <- flowering_climate[, c(
+  "annual_temp",
+  "temp_seasonality",
+  "annual_precip",
+  "precip_seasonality"
+)]
+
+pca <- prcomp(
+  pca_data,
+  center = TRUE,
+  scale. = TRUE
+)
 
 summary(pca)
-biplot(pca)
+
+round(pca$rotation, 3)
+
+plot(
+  pca$x[,1],
+  pca$x[,2],
+  pch = 19,
+  xlab = "PC1",
+  ylab = "PC2",
+  main = "PCA of Flowering Clarkia purpurea Climate Niches"
+)
+
+flowering_climate$PC1 <- pca$x[,1]
+flowering_climate$PC2 <- pca$x[,2]
+
+biplot(
+  pca,
+  cex = 0.6
+)
+
+library(factoextra)
+
+fviz_pca_biplot(
+  pca,
+  repel = TRUE
+)
