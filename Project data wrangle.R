@@ -27,12 +27,38 @@ url_flowering <- paste0(
 
 flowering <- fromJSON(url_flowering)
 
+#clarkia --------------------------------------
+
+per_page <- 200
+
+first <- fromJSON(
+  paste0(url_flowering, "&page=1")
+)
+
+n_pages <- ceiling(first$total_results / per_page)
+
+all_results <- list(first$results)
+
+for(i in 2:n_pages) {
+  
+  tmp <- fromJSON(
+    paste0(url_flowering, "&page=", i)
+  )
+  
+  all_results[[i]] <- tmp$results
+}
+
+clarkia <- bind_rows(all_results)
+
+nrow(clarkia)
+
+#------------------------------------------------
 
 library(tidyr)
 library(dplyr)
 library(purrr)
 
-flowering_dat <- flowering$results %>%
+flowering_dat <- clarkia %>%
   mutate(
     species = taxon$preferred_common_name,
     scientific_name = taxon$name
@@ -87,7 +113,12 @@ flowering_only <- annotations %>%
     value_label
   )
 
+flowering_only$DOY <- as.numeric(
+  format(as.Date(flowering_only$observed_on), "%j")
+)
 
+summary(flowering_only$DOY)
+hist(flowering_only$DOY)
 
 library(terra)
 library(geodata)
