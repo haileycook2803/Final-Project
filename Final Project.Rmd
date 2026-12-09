@@ -16,12 +16,23 @@ library(jsonlite)
 library(stringr)
 library(tidyr)
 library(dplyr)
+library(gt)
+library(forcats)
 library(ggplot2)
+library(ggridges)
+library(tidyverse)
+library(corrplot)
+library(lme4)
+library(lmerTest)
+library(emmeans)
+library(car)
+library(mgcv)
 library(purrr)
 library(maps)
 library(terra)
 library(geodata)
 ```
+
 # Data Wrangling
 
 These will be the six focal Oregon native prarie species for this project. This subset was chosen since the species occupy different flowering times and environmental niches and they are all well documented on iNaturalist.
@@ -57,6 +68,7 @@ get_flowering <- function(species_name){
     "&place_id=10",
     "&term_id=12",
     "&term_value_id=13",
+    "&quality_grade=research",
     "&per_page=200"
   )
 
@@ -91,6 +103,7 @@ get_flowering <- function(species_name){
       scientific_name,
       observed_on,
       location,
+      quality_grade,
       annotations
     ) %>%
     separate(
@@ -106,6 +119,7 @@ get_flowering <- function(species_name){
       observed_on,
       latitude,
       longitude,
+      quality_grade,
       controlled_attribute_id,
       controlled_value_id
     )
@@ -125,6 +139,7 @@ get_flowering <- function(species_name){
       observed_on,
       latitude,
       longitude,
+      quality_grade,
       attribute_label,
       value_label,
       DOY
@@ -163,14 +178,35 @@ all_species <- all_species %>%
       "Lupinus bicolor",
       "Camassia quamash"
     )
-  )
+  ) %>%
+  mutate(flag = case_when(DOY < 40  ~ "winter",
+                          DOY > 250 ~ "fall",
+                          TRUE      ~ "ok")
+  ) %>% 
+  filter(flag != "winter") #omit 2 implausible January records
 
 head(all_species)
 ```
 
+
 ```{r}
 #number of observations for each species
 table(all_species$species)
+
+species_tab <- all_species %>%
+  group_by(Species = species) %>%
+  summarise(`Observations` = n(),
+            `Median DOY`   = median(DOY)) %>%
+  arrange(desc(Observations))
+
+species_tab_gt <- gt(species_tab) %>%
+  tab_header(title = "Research-grade flowering observations") %>%
+  cols_align("center", columns = -Species) %>%
+  tab_style(style = cell_text(style = "italic"),
+            locations = cells_body(columns = Species)) %>%
+  tab_source_note(paste0("Total: ", sum(species_tab$Observations), " observations"))
+
+gtsave(species_tab_gt, "species_table.html") #create table for slides
 ```
 
 ## Climate data
@@ -223,37 +259,39 @@ head(elev_vals)
 # EDA
 
 ```{r}
-ggplot(all_species,
-       aes(species, DOY, fill = species)) +
+oregon <- map_data("state") |>
+  subset(region == "oregon")
 
-  geom_jitter(
-    width = 0.15,
-    alpha = 0.08,
-    size = 0.7,
+ggplot() +
+
+  geom_polygon(
+    data = oregon,
+    aes(long, lat, group = group),
+    fill = "grey95",
     color = "black"
   ) +
 
-  geom_boxplot(
-    alpha = 0.8,
-    outlier.shape = NA
+  geom_point(
+    data = all_species,
+    aes(longitude,
+        latitude,
+        color = species),
+    alpha = 0.4,
+    size = 0.7
   ) +
 
-  scale_fill_manual(values = species_cols) +
+  scale_color_manual(values = species_cols) +
 
-  coord_flip() +
+  facet_wrap(~ species) +
 
-  labs(
-    title = "Flowering DOY Distribution of Six Oregon Wildflowers",
-    x = NULL,
-    y = "Flowering Day of Year"
-  ) +
+  coord_fixed(1.3) +
 
-  theme_bw(base_size = 14) +
-
+  theme_bw() +
+  
   theme(
     legend.position = "none",
-    plot.title = element_text(hjust = 0, size = 15)
-  )
+    strip.text = element_text(face = "italic")
+)
 ```
 
 ```{r}
@@ -291,38 +329,148 @@ ggplot(all_species,
 ```
 
 ```{r}
-oregon <- map_data("state") |>
-  subset(region == "oregon")
-
-ggplot() +
-
-  geom_polygon(
-    data = oregon,
-    aes(long, lat, group = group),
-    fill = "grey95",
-    color = "black"
-  ) +
-
-  geom_point(
-    data = all_species,
-    aes(longitude,
-        latitude,
-        color = species),
-    alpha = 0.4,
-    size = 0.7
-  ) +
-
-  scale_color_manual(values = species_cols) +
-
-  facet_wrap(~ species) +
-
-  coord_fixed(1.3) +
-
-  theme_bw() +
-  
-  theme(
-    legend.position = "none",
-    strip.text = element_text(face = "italic")
+cor(
+  all_species_climate[, c(
+    "annual_temp",
+    "temp_seasonality",
+    "annual_precip",
+    "precip_seasonality"
+  )]
 )
 ```
+
+```{r}
+clim <- all_species_climate[, c("annual_temp", "temp_seasonality", "annual_precip", "precip_seasonality")]
+colnames(clim) <- c("Annual temp", "Temp seasonality", "Annual precip", "Precip seasonality")
+
+r <- cor(clim, use = "complete.obs")
+
+corrplot(r, method = "color", type = "lower", diag = FALSE,
+         addCoef.col = "black", number.cex = 0.9,
+         tl.col = "black", tl.srt = 45,
+         col = colorRampPalette(c("#2166AC", "white", "#B2182B"))(200))
+```
+
+```{r}
+species_group <- all_species_climate %>%
+  group_by(species) %>%
+  summarise(med_doy = median(DOY, na.rm = TRUE)) %>%
+  mutate(Bloom = ifelse(med_doy > 150, "Late bloomer", "Early bloomer"))
+
+niche_long <- all_species_climate %>%
+  left_join(species_group, by = "species") %>%
+  mutate(species = fct_reorder(species, DOY, ~ median(.x, na.rm = TRUE)),
+         Bloom = factor(Bloom, levels = c("Early bloomer", "Late bloomer"))) %>%
+  pivot_longer(c(annual_temp, annual_precip, precip_seasonality),
+               names_to = "variable", values_to = "value") %>%
+  mutate(variable = factor(variable,
+         levels = c("annual_temp", "annual_precip", "precip_seasonality"),
+         labels = c("Annual temperature (°C)",
+                    "Annual precipitation (mm)",
+                    "Precipitation seasonality (CV)")))
+
+ggplot(niche_long, aes(x = value, y = species, fill = Bloom)) +
+  geom_density_ridges(alpha = 0.75, scale = 1.1, rel_min_height = 0.01,
+                      quantile_lines = TRUE, quantiles = 2) +
+  facet_wrap(~ variable, scales = "free_x") +
+  scale_fill_manual(values = c("Early bloomer" = "#4C9F70", "Late bloomer" = "#D98324")) +
+  labs(x = NULL, y = NULL, fill = NULL,
+       title = "Climatic niche of each species",
+       subtitle = "Species ordered by median flowering date (earliest at bottom)") +
+  theme_bw() +
+  theme(axis.text.y = element_text(face = "italic"),
+        strip.background = element_rect(fill = "grey90"),
+        legend.position = "bottom")
+```
+
+```{r}
+all_species_climate %>%
+  group_by(species) %>%
+  summarise(across(c(annual_temp, annual_precip, precip_seasonality),
+                   list(mean = mean, sd = sd), .names = "{.col}_{.fn}")) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 1)))
+```
+
+
+# Modeling
+
+As seen in EDA and below, the predictors annual_precip and temp_seasonality are highly correlated, so we will drop temp_seasonality as to avoid collinearity. Scale climate predictors to compare coefficients.
+```{r}
+all_species_climate <- all_species_climate %>%
+  mutate(species = factor(species),
+         year = factor(year(observed_on)),
+         across(c(annual_temp, annual_precip, precip_seasonality, temp_seasonality),
+                ~ as.numeric(scale(.x)), .names = "{.col}_z"))
+
+# collinearity check, then decide what to drop
+vif(lm(DOY ~ annual_temp_z + temp_seasonality_z + annual_precip_z + precip_seasonality_z, data = all_species_climate)) #looking for values 3-5
+```
+
+```{r}
+m0 <- lm(DOY ~ species, data = all_species_climate) # species differ in DOY
+m1 <- lm(DOY ~ species + annual_temp_z + annual_precip_z + precip_seasonality_z, data = all_species_climate) # shared climate effect
+m2 <- lm(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonality_z), data = all_species_climate) # species-specific slopes
+
+all_species_climate$grid <- paste(round(all_species_climate$lat, 1),
+                                  round(all_species_climate$long, 1))
+m4 <- lmer(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonality_z) + (1 | grid), data = all_species_climate)
+```
+
+```{r}
+anova(m0, m1, m2)
+AIC(m0, m1, m2)
+```
+
+```{r}
+temp_slopes <- emtrends(m2, ~ species, var = "annual_temp_z")
+precip_slopes <- emtrends(m2, ~ species, var = "annual_precip_z")
+seas_slopes   <- emtrends(m2, ~ species, var = "precip_seasonality_z")
+
+slopes_all <- bind_rows(
+  as.data.frame(summary(temp_slopes,   infer = TRUE)) %>% rename(slope = annual_temp_z.trend)         %>% mutate(variable = "Annual temperature"),
+  as.data.frame(summary(precip_slopes, infer = TRUE)) %>% rename(slope = annual_precip_z.trend)       %>% mutate(variable = "Annual precipitation"),
+  as.data.frame(summary(seas_slopes,   infer = TRUE)) %>% rename(slope = precip_seasonality_z.trend)  %>% mutate(variable = "Precipitation seasonality")
+)
+
+ggplot(slopes_all, aes(x = slope, y = species)) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_pointrange(aes(xmin = lower.CL, xmax = upper.CL)) +
+  facet_wrap(~ variable) +
+  labs(x = "Change in flowering DOY per 1 SD of climate (days)", y = NULL) +
+  theme_bw() +
+  theme(axis.text.y = element_text(face = "italic"))
+```
+
+
+
+
+
+
+
+
+
+```{r}
+car::Anova(m2, type = 3)
+```
+
+```{r}
+d2$grid <- paste(round(d2$lat, 1), round(d2$lon, 1))
+
+m_final <- lmer(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonality_z) + (1 | grid), data = d2)
+```
+
+```{r}
+m_main <- lm(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonality_z), data = d_main)
+
+# sensitivity: also drop the fall records
+d_sens <- d2 %>% filter(flag == "ok")
+m_sens <- update(m_main, data = d_sens)
+
+# compare key results
+car::Anova(m_main, type = 3)
+car::Anova(m_sens, type = 3)
+```
+
+
+
 
