@@ -55,7 +55,6 @@ species_cols <- c(
   "Camassia quamash" = "#4B0082",      # purple
   "Lupinus bicolor" = "#3CB371"        # green
 )
-sp_order <- levels(factor(all_species$species))
 ```
 
 ```{r}
@@ -213,6 +212,12 @@ gtsave(species_tab_gt, "species_table.html") #create table for slides
 
 ```{r}
 #extract climate data from WorldClim
+wc <- worldclim_global(
+  var = "bio",
+  res = 10,
+  path = tempdir()
+)
+
 env <- extract(
   wc,
   all_species[, c("longitude","latitude")]
@@ -241,18 +246,18 @@ all_species_climate <- all_species_climate %>%
 head(all_species_climate)
 ```
 ```{r}
-elev <- worldclim_global(
-  var = "elev",
-  res = 10,
-  path = tempdir()
-)
-
-elev_vals <- extract(
-  elev,
-  all_species[, c("longitude", "latitude")]
-)
-
-head(elev_vals)
+# elev <- worldclim_global(
+#   var = "elev",
+#   res = 10,
+#   path = tempdir()
+# )
+# 
+# elev_vals <- extract(
+#   elev,
+#   all_species[, c("longitude", "latitude")]
+# )
+# 
+# head(elev_vals)
 ```
 
 
@@ -405,63 +410,91 @@ all_species_climate <- all_species_climate %>%
 # collinearity check, then decide what to drop
 vif(lm(DOY ~ annual_temp_z + temp_seasonality_z + annual_precip_z + precip_seasonality_z, data = all_species_climate)) #looking for values 3-5
 ```
+Create three nested models, each one adding a bit more complexity and compare with an ANOVA to assess significance of extra predictors. F-test and p values show added predictor coefficients are significantly different from 0 and improve model fit. We will use model 3.
+```{r}
+m1 <- lm(DOY ~ species, data = all_species_climate) # species differ in DOY
+m2 <- lm(DOY ~ species + annual_temp_z + annual_precip_z + precip_seasonality_z, data = all_species_climate) # shared climate effect
+m3 <- lm(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonality_z), data = all_species_climate) # species-specific slopes
+
+anova(m1, m2, m3)
+```
+Use AIC values to assess fit while balancing cost of increased complexity of models. Decreases in AIC value for each subsequent model is significant enough to confirm prior results. We will proceed with model 3.
+```{r}
+AIC(m1, m2, m3)
+```
+## Model summary
 
 ```{r}
-m0 <- lm(DOY ~ species, data = all_species_climate) # species differ in DOY
-m1 <- lm(DOY ~ species + annual_temp_z + annual_precip_z + precip_seasonality_z, data = all_species_climate) # shared climate effect
-m2 <- lm(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonality_z), data = all_species_climate) # species-specific slopes
-
-all_species_climate$grid <- paste(round(all_species_climate$lat, 1),
-                                  round(all_species_climate$long, 1))
-m4 <- lmer(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonality_z) + (1 | grid), data = all_species_climate)
+summary(m3)
 ```
 
-```{r}
-anova(m0, m1, m2)
-AIC(m0, m1, m2)
-```
-
+Climate response of each species in days with confidence intervals. Confirms results of ANOVA, responses are present (significantly different than 0). No pattern is observed between climate niche and species that flower later.
 ```{r}
 temp_slopes <- emtrends(m2, ~ species, var = "annual_temp_z")
 precip_slopes <- emtrends(m2, ~ species, var = "annual_precip_z")
 seas_slopes   <- emtrends(m2, ~ species, var = "precip_seasonality_z")
 
-slopes_all <- bind_rows(
-  as.data.frame(summary(temp_slopes,   infer = TRUE)) %>% rename(slope = annual_temp_z.trend)         %>% mutate(variable = "Annual temperature"),
-  as.data.frame(summary(precip_slopes, infer = TRUE)) %>% rename(slope = annual_precip_z.trend)       %>% mutate(variable = "Annual precipitation"),
-  as.data.frame(summary(seas_slopes,   infer = TRUE)) %>% rename(slope = precip_seasonality_z.trend)  %>% mutate(variable = "Precipitation seasonality")
-)
+slopes_all <- bind_rows(as.data.frame(summary(temp_slopes,   infer = TRUE)) %>%
+                          rename(slope = annual_temp_z.trend) %>% 
+                          mutate(variable = "Annual temperature"),
+                        as.data.frame(summary(precip_slopes, infer = TRUE)) %>%
+                          rename(slope = annual_precip_z.trend) %>% 
+                          mutate(variable = "Annual precipitation"),
+                        as.data.frame(summary(seas_slopes,   infer = TRUE)) %>%
+                          rename(slope = precip_seasonality_z.trend) %>%
+                          mutate(variable = "Precipitation seasonality")) %>%
+  mutate(variable = factor(variable,
+                           levels = c("Annual temperature",
+                                      "Annual precipitation",
+                                      "Precipitation seasonality"))) %>%
+  mutate(species = factor(species, levels = levels(niche_long$species))) %>%
+  left_join(species_group %>% select(species, Bloom), by = "species") %>%
+  mutate(variable = factor(variable,
+                           levels = c("Annual temperature",
+                                      "Annual precipitation",
+                                      "Precipitation seasonality")),
+         species  = factor(species, levels = levels(niche_long$species)),
+         Bloom    = factor(Bloom, levels = c("Early bloomer", "Late bloomer")))
 
-ggplot(slopes_all, aes(x = slope, y = species)) +
+
+ggplot(slopes_all, aes(x = slope, y = species, color = Bloom)) +
   geom_vline(xintercept = 0, linetype = "dashed") +
   geom_pointrange(aes(xmin = lower.CL, xmax = upper.CL)) +
   facet_wrap(~ variable) +
+  scale_color_manual(values = c("Early bloomer" = "#4C9F70", 
+                                "Late bloomer" = "#D98324")) +
   labs(x = "Change in flowering DOY per 1 SD of climate (days)", y = NULL) +
   theme_bw() +
   theme(axis.text.y = element_text(face = "italic"))
 ```
-
-
-
-
-
-
-
-
-
+Supports results of figure by showing significant differences in specific species responses to climate variables (significant interaction terms).
 ```{r}
-car::Anova(m2, type = 3)
+m3_sum <- lm(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonality_z),
+             data = all_species_climate,
+             contrasts = list(species = "contr.sum"))
+
+car::Anova(m3_sum, type = 3)
+```
+Group data by location (roughly 8-11km plot).
+```{r}
+all_species_climate$grid <- paste(round(all_species_climate$lat, 1),
+                                  round(all_species_climate$long, 1))
+m4 <- lmer(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonality_z) + (1 | grid), data = all_species_climate)
+
+summary(m4)  
 ```
 
+
+
+
+
+
+
+
+
+
+
 ```{r}
-d2$grid <- paste(round(d2$lat, 1), round(d2$lon, 1))
-
-m_final <- lmer(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonality_z) + (1 | grid), data = d2)
-```
-
-```{r}
-m_main <- lm(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonality_z), data = d_main)
-
 # sensitivity: also drop the fall records
 d_sens <- d2 %>% filter(flag == "ok")
 m_sens <- update(m_main, data = d_sens)
