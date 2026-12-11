@@ -5,20 +5,22 @@ date: "2026-12-07"
 output: html_document
 ---
 
+**Reproducing this analysis:** By default (`use_saved_data <- TRUE` in the
+second code chunk), the data are loaded from `wildflower_data.csv`, which must
+be in the same folder as this file. This reproduces the exact dataset used in
+the report and requires no internet connection. To re-pull the data from
+iNaturalist and WorldClim instead, set `use_saved_data <- FALSE`. This takes
+several minutes, and because iNaturalist data change over time, the counts and
+results may differ from those reported.
+
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
 ```
 
 ```{r}
 #load libraries
-library(rinat)
 library(jsonlite)
-library(stringr)
-library(tidyr)
-library(dplyr)
 library(gt)
-library(forcats)
-library(ggplot2)
 library(ggridges)
 library(tidyverse)
 library(corrplot)
@@ -27,10 +29,13 @@ library(lmerTest)
 library(emmeans)
 library(car)
 library(mgcv)
-library(purrr)
 library(maps)
 library(terra)
 library(geodata)
+
+use_saved_data <- TRUE   
+# TRUE  = load wildflower_data.csv (reproduces the report exactly; no internet needed)
+# FALSE = re-pull from iNaturalist and WorldClim (slow; results may differ)
 ```
 
 # Data Wrangling
@@ -148,7 +153,7 @@ get_flowering <- function(species_name){
 }
 ```
 
-```{r}
+```{r, eval = !use_saved_data}
 #get data
 flower_list <- lapply(species, get_flowering)
 names(flower_list) <- species
@@ -156,7 +161,7 @@ names(flower_list) <- species
 
 ## Species data
 
-```{r}
+```{r, eval = !use_saved_data}
 #turn list into a full data frame
 all_species <- bind_rows(flower_list)
 
@@ -183,34 +188,11 @@ all_species <- all_species %>%
                           TRUE      ~ "ok")
   ) %>% 
   filter(flag != "winter") #omit 2 implausible January records
-
-head(all_species)
-```
-
-
-```{r}
-#number of observations for each species
-table(all_species$species)
-
-species_tab <- all_species %>%
-  group_by(Species = species) %>%
-  summarise(`Observations` = n(),
-            `Median DOY`   = median(DOY)) %>%
-  arrange(desc(Observations))
-
-species_tab_gt <- gt(species_tab) %>%
-  tab_header(title = "Research-grade flowering observations") %>%
-  cols_align("center", columns = -Species) %>%
-  tab_style(style = cell_text(style = "italic"),
-            locations = cells_body(columns = Species)) %>%
-  tab_source_note(paste0("Total: ", sum(species_tab$Observations), " observations"))
-
-gtsave(species_tab_gt, "species_table.html") #create table for slides
 ```
 
 ## Climate data
 
-```{r}
+```{r, eval = !use_saved_data}
 #extract climate data from WorldClim
 wc <- worldclim_global(
   var = "bio",
@@ -218,7 +200,7 @@ wc <- worldclim_global(
   path = tempdir()
 )
 
-env <- extract(
+env <- terra::extract(
   wc,
   all_species[, c("longitude","latitude")]
 )
@@ -243,25 +225,46 @@ all_species_climate <- all_species_climate %>%
     precip_seasonality = wc2.1_10m_bio_15
   )
 
+all_species_climate$grid <- paste(round(all_species_climate$latitude, 1),
+                                  round(all_species_climate$longitude, 1))
+
 head(all_species_climate)
 ```
+
+Uncomment to save the data after re-pulling
 ```{r}
-# elev <- worldclim_global(
-#   var = "elev",
-#   res = 10,
-#   path = tempdir()
-# )
-# 
-# elev_vals <- extract(
-#   elev,
-#   all_species[, c("longitude", "latitude")]
-# )
-# 
-# head(elev_vals)
+#write.csv(all_species_climate, "wildflower_data.csv", row.names = FALSE)
+```
+
+
+```{r load-saved-data, eval = use_saved_data}
+all_species_climate <- read.csv("wildflower_data.csv")
+all_species <- all_species_climate
 ```
 
 
 # EDA
+
+```{r}
+#number of observations for each species
+table(all_species$species)
+
+species_tab <- all_species %>%
+  group_by(Species = species) %>%
+  summarise(`Observations` = n(),
+            `Median DOY`   = median(DOY)) %>%
+  arrange(desc(Observations))
+
+species_tab_gt <- gt(species_tab) %>%
+  tab_header(title = "Research-grade flowering observations") %>%
+  cols_align("center", columns = -Species) %>%
+  tab_style(style = cell_text(style = "italic"),
+            locations = cells_body(columns = Species)) %>%
+  tab_source_note(paste0("Total: ", sum(species_tab$Observations), " observations"))
+
+#creates a table for slides, uncomment if needed
+#gtsave(species_tab_gt, "species_table.html") 
+```
 
 ```{r}
 oregon <- map_data("state") |>
@@ -430,9 +433,9 @@ summary(m3)
 
 Climate response of each species in days with confidence intervals. Confirms results of ANOVA, responses are present (significantly different than 0). No pattern is observed between climate niche and species that flower later.
 ```{r}
-temp_slopes <- emtrends(m2, ~ species, var = "annual_temp_z")
-precip_slopes <- emtrends(m2, ~ species, var = "annual_precip_z")
-seas_slopes   <- emtrends(m2, ~ species, var = "precip_seasonality_z")
+temp_slopes <- emtrends(m3, ~ species, var = "annual_temp_z")
+precip_slopes <- emtrends(m3, ~ species, var = "annual_precip_z")
+seas_slopes   <- emtrends(m3, ~ species, var = "precip_seasonality_z")
 
 slopes_all <- bind_rows(as.data.frame(summary(temp_slopes,   infer = TRUE)) %>%
                           rename(slope = annual_temp_z.trend) %>% 
@@ -475,34 +478,97 @@ m3_sum <- lm(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonali
 
 car::Anova(m3_sum, type = 3)
 ```
-Group data by location (roughly 8-11km plot).
+
 ```{r}
-all_species_climate$grid <- paste(round(all_species_climate$lat, 1),
-                                  round(all_species_climate$long, 1))
+par(mfrow = c(2, 2))
+plot(m3)
+par(mfrow = c(1, 1))
+```
+
+```{r}
+all_species_climate %>%
+  mutate(res = resid(m3)) %>%
+  ggplot(aes(x = species, y = res)) +
+  geom_boxplot() + coord_flip() + theme_bw() +
+  labs(x = NULL, y = "Residual (days)")
+```
+
+Run a sensitivity check by removing late fall flowering dates, and seeing if model conclusions are the same.
+```{r}
+# sensitivity: also drop the fall records
+sens <- all_species_climate %>% filter(flag == "ok")
+m_sens <- update(m3_sum, data = sens)
+
+# compare key results
+car::Anova(m3_sum, type = 3)
+car::Anova(m_sens, type = 3)
+```
+
+
+
+
+
+Group data by location (roughly 8-11km plot). Test random effects
+```{r}
 m4 <- lmer(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonality_z) + (1 | grid), data = all_species_climate)
 
 summary(m4)  
 ```
 
+```{r}
+temp_slopes4   <- emtrends(m4, ~ species, var = "annual_temp_z")
+precip_slopes4 <- emtrends(m4, ~ species, var = "annual_precip_z")
+seas_slopes4   <- emtrends(m4, ~ species, var = "precip_seasonality_z")
 
-
-
-
-
-
-
-
-
+slopes_m4 <- bind_rows(as.data.frame(summary(temp_slopes4, infer = TRUE)) %>% 
+                         rename(slope = annual_temp_z.trend) %>% 
+                         mutate(variable = "Annual temperature"),
+                       as.data.frame(summary(precip_slopes4, infer = TRUE)) %>% 
+                         rename(slope = annual_precip_z.trend) %>% 
+                         mutate(variable = "Annual precipitation"),
+                       as.data.frame(summary(seas_slopes4,   infer = TRUE)) %>% 
+                         rename(slope = precip_seasonality_z.trend) %>% 
+                         mutate(variable = "Precipitation seasonality")) %>%
+  rename(lower.CL = asymp.LCL, upper.CL = asymp.UCL)
+```
 
 ```{r}
-# sensitivity: also drop the fall records
-d_sens <- d2 %>% filter(flag == "ok")
-m_sens <- update(m_main, data = d_sens)
+slopes_compare <- bind_rows(
+  slopes_all %>% mutate(model = "Linear model"),
+  slopes_m4  %>% mutate(model = "Mixed model (location random effect)")) %>%
+  mutate(variable = factor(variable, levels = c("Annual temperature",
+                                                "Annual precipitation",
+                                                "Precipitation seasonality")),
+         species = factor(species, levels = levels(slopes_all$species)),
+         model = factor(model, levels = c("Linear model","Mixed model (location random effect)")))
 
-# compare key results
-car::Anova(m_main, type = 3)
-car::Anova(m_sens, type = 3)
+
+ggplot(slopes_compare, aes(x = slope, y = species, color = model)) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_pointrange(aes(xmin = lower.CL, xmax = upper.CL),
+                  position = position_dodge(width = 0.6), linewidth = 0.7) +
+  facet_wrap(~ variable) +
+  scale_color_manual(values = c("Linear model" = "grey40",
+                                "Mixed model (location random effect)" = "#0072B2")) +
+  labs(x = "Change in flowering DOY per 1 SD of climate (days)",
+       y = NULL, color = NULL) +
+  theme_bw() +
+  theme(axis.text.y = element_text(face = "italic"),
+        legend.position = "bottom")
 ```
+
+```{r}
+anova(m4)
+```
+
+```{r}
+plot(m4)  # residuals vs. fitted
+qqnorm(resid(m4)); qqline(resid(m4)) # residual normality
+qqnorm(ranef(m4)$grid[, 1]); qqline(ranef(m4)$grid[, 1])  # random effects normality
+```
+
+
+
 
 
 
