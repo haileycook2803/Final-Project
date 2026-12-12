@@ -2,7 +2,7 @@
 title: "Final Project"
 author: "Hailey Cook"
 date: "2026-12-07"
-output: html_document
+output: pdf_document
 ---
 
 **Reproducing this analysis:** By default (`use_saved_data <- TRUE` in the
