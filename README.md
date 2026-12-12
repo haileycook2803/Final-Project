@@ -49,7 +49,7 @@ Requires R version 4.4.2 (2024-10-31 ucrt). Install the packages the analysis lo
 
 ```r
 install.packages(c("tidyverse", "jsonlite", "gt", "ggridges",
-                   "corrplot", "lme4", "lmerTest", "emmeans", "car", "mgcv",
+                   "corrplot", "lme4", "lmerTest", "emmeans", "car","performance", "mgcv",
                    "maps", "terra", "geodata"))
 ```
 
