@@ -28,6 +28,7 @@ library(lme4)
 library(lmerTest)
 library(emmeans)
 library(car)
+library(performance)
 library(mgcv)
 library(maps)
 library(terra)
@@ -270,7 +271,7 @@ species_tab_gt <- gt(species_tab) %>%
 oregon <- map_data("state") |>
   subset(region == "oregon")
 
-ggplot() +
+map_plot <- ggplot() +
 
   geom_polygon(
     data = oregon,
@@ -300,10 +301,11 @@ ggplot() +
     legend.position = "none",
     strip.text = element_text(face = "italic")
 )
+map_plot
 ```
 
 ```{r}
-ggplot(all_species,
+violin_plot <- ggplot(all_species,
        aes(species, DOY, fill = species)) +
 
   geom_violin(
@@ -334,6 +336,7 @@ ggplot(all_species,
     legend.position = "none",
     plot.title = element_text(hjust = 0, size = 15)
 )
+violin_plot
 ```
 
 ```{r}
@@ -356,7 +359,9 @@ r <- cor(clim, use = "complete.obs")
 corrplot(r, method = "color", type = "lower", diag = FALSE,
          addCoef.col = "black", number.cex = 0.9,
          tl.col = "black", tl.srt = 45,
-         col = colorRampPalette(c("#2166AC", "white", "#B2182B"))(200))
+         col = colorRampPalette(c("#2166AC", "white", "#B2182B"))(200),
+         title = "Correlations Among Climate Variables",
+         mar = c(0, 0, 2, 0))
 ```
 
 ```{r}
@@ -377,18 +382,18 @@ niche_long <- all_species_climate %>%
                     "Annual precipitation (mm)",
                     "Precipitation seasonality (CV)")))
 
-ggplot(niche_long, aes(x = value, y = species, fill = Bloom)) +
+niche_plot <- ggplot(niche_long, aes(x = value, y = species, fill = Bloom)) +
   geom_density_ridges(alpha = 0.75, scale = 1.1, rel_min_height = 0.01,
                       quantile_lines = TRUE, quantiles = 2) +
   facet_wrap(~ variable, scales = "free_x") +
   scale_fill_manual(values = c("Early bloomer" = "#4C9F70", "Late bloomer" = "#D98324")) +
   labs(x = NULL, y = NULL, fill = NULL,
-       title = "Climatic niche of each species",
-       subtitle = "Species ordered by median flowering date (earliest at bottom)") +
+       title = "Climatic niche of each species") +
   theme_bw() +
   theme(axis.text.y = element_text(face = "italic"),
         strip.background = element_rect(fill = "grey90"),
         legend.position = "bottom")
+niche_plot
 ```
 
 ```{r}
@@ -412,6 +417,9 @@ all_species_climate <- all_species_climate %>%
 
 # collinearity check, then decide what to drop
 vif(lm(DOY ~ annual_temp_z + temp_seasonality_z + annual_precip_z + precip_seasonality_z, data = all_species_climate)) #looking for values 3-5
+
+vif(lm(DOY ~ annual_temp_z + annual_precip_z + precip_seasonality_z,
+       data = all_species_climate)) #no values above 3 after dropping correlated predictor
 ```
 Create three nested models, each one adding a bit more complexity and compare with an ANOVA to assess significance of extra predictors. F-test and p values show added predictor coefficients are significantly different from 0 and improve model fit. We will use model 3.
 ```{r}
@@ -460,7 +468,7 @@ slopes_all <- bind_rows(as.data.frame(summary(temp_slopes,   infer = TRUE)) %>%
          Bloom    = factor(Bloom, levels = c("Early bloomer", "Late bloomer")))
 
 
-ggplot(slopes_all, aes(x = slope, y = species, color = Bloom)) +
+slopes_plot <- ggplot(slopes_all, aes(x = slope, y = species, color = Bloom)) +
   geom_vline(xintercept = 0, linetype = "dashed") +
   geom_pointrange(aes(xmin = lower.CL, xmax = upper.CL)) +
   facet_wrap(~ variable) +
@@ -469,7 +477,27 @@ ggplot(slopes_all, aes(x = slope, y = species, color = Bloom)) +
   labs(x = "Change in flowering DOY per 1 SD of climate (days)", y = NULL) +
   theme_bw() +
   theme(axis.text.y = element_text(face = "italic"))
+slopes_plot
 ```
+
+```{r}
+slopes_tab <- slopes_all %>%
+  mutate(est = sprintf("%.1f [%.1f, %.1f]", slope, lower.CL, upper.CL)) %>%
+  select(species, variable, est) %>%
+  pivot_wider(names_from = variable, values_from = est) %>%
+  arrange(desc(species))   # same order as the figure
+
+slopes_tab
+```
+
+```{r}
+all_species_climate %>%
+  summarise(across(c(annual_temp, annual_precip, precip_seasonality),
+                   list(mean = mean, sd = sd))) %>%
+  round(1)
+```
+
+
 Supports results of figure by showing significant differences in specific species responses to climate variables (significant interaction terms).
 ```{r}
 m3_sum <- lm(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonality_z),
@@ -485,6 +513,7 @@ plot(m3)
 par(mfrow = c(1, 1))
 ```
 
+Clarkia and Gilia contained the most late-season observations and also have the highest residuals.
 ```{r}
 all_species_climate %>%
   mutate(res = resid(m3)) %>%
@@ -495,7 +524,7 @@ all_species_climate %>%
 
 Run a sensitivity check by removing late fall flowering dates, and seeing if model conclusions are the same.
 ```{r}
-# sensitivity: also drop the fall records
+# sensitivity: drop the fall records
 sens <- all_species_climate %>% filter(flag == "ok")
 m_sens <- update(m3_sum, data = sens)
 
@@ -504,16 +533,25 @@ car::Anova(m3_sum, type = 3)
 car::Anova(m_sens, type = 3)
 ```
 
+Late season observations were largely responsible for right skew.
+```{r}
+plot(m_sens, 2)
+```
 
 
 
 
-Group data by location (roughly 8-11km plot). Test random effects
+Due to clustered nature of iNaturalist observations, nearby observations are not independent. Group data by location (roughly 8-11km plot). Refit model 3 as a linear mixed effects model with grid (location) as a random intercept.
 ```{r}
 m4 <- lmer(DOY ~ species * (annual_temp_z + annual_precip_z + precip_seasonality_z) + (1 | grid), data = all_species_climate)
 
 summary(m4)  
 ```
+
+```{r}
+icc(m4)
+```
+
 
 ```{r}
 temp_slopes4   <- emtrends(m4, ~ species, var = "annual_temp_z")
@@ -543,7 +581,7 @@ slopes_compare <- bind_rows(
          model = factor(model, levels = c("Linear model","Mixed model (location random effect)")))
 
 
-ggplot(slopes_compare, aes(x = slope, y = species, color = model)) +
+compare_plot <- ggplot(slopes_compare, aes(x = slope, y = species, color = model)) +
   geom_vline(xintercept = 0, linetype = "dashed") +
   geom_pointrange(aes(xmin = lower.CL, xmax = upper.CL),
                   position = position_dodge(width = 0.6), linewidth = 0.7) +
@@ -555,6 +593,7 @@ ggplot(slopes_compare, aes(x = slope, y = species, color = model)) +
   theme_bw() +
   theme(axis.text.y = element_text(face = "italic"),
         legend.position = "bottom")
+compare_plot
 ```
 
 ```{r}
